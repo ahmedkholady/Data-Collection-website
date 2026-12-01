@@ -1,9 +1,18 @@
 import app from './app.js';
 import { env } from './config/env.js';
 import { closePool } from './db/index.js';
+import { ensureInitialAdmin } from './services/auth.service.js';
 
-const server = app.listen(env.PORT, () => {
+const server = app.listen(env.PORT, async () => {
   console.log(`Server running in ${env.NODE_ENV} mode on port ${env.PORT}`);
+  try {
+    const admin = await ensureInitialAdmin();
+    if (admin) {
+      console.log(`[auth] Default administrator account ready (id: ${admin.id})`);
+    }
+  } catch (err) {
+    console.warn('[auth] Could not ensure initial admin on startup:', err.message);
+  }
 });
 
 let isShuttingDown = false;

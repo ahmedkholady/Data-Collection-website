@@ -48,7 +48,7 @@ export const LoginPage = () => {
     if (res.success) {
       navigate('/dashboard');
     } else {
-      setErrorMessage(t('invalidCredentials'));
+      setErrorMessage(res.error || t('invalidCredentials'));
     }
   };
 

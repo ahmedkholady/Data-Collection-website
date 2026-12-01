@@ -1,4 +1,4 @@
-import { query } from '../db/index.js';
+import { query, getPool } from '../db/index.js';
 import { normalizePhone, normalizeName } from '../utils/normalize.js';
 import { AppError, BadRequestError, NotFoundError } from '../utils/errors.js';
 
@@ -98,24 +98,23 @@ export async function createContact({
 }
 
 /**
- * Task 2, 4, 5: Get paginated list of contacts with search and filters
+ * Shared filter and sort builder used by both paginated listing (getContacts)
+ * and unpaginated streaming export (streamContactsExport) so both always match.
  */
-export async function getContacts({
-  page = 1,
-  limit = 50,
+export function buildContactsQueryParts({
   search,
   city_id,
   source_id,
   activity_type_id,
   sortBy = 'created_at',
   sortOrder = 'DESC',
-}) {
+} = {}) {
   const conditions = [];
   const values = [];
   let paramIndex = 1;
 
-  if (search && search.trim()) {
-    const trimmedSearch = search.trim();
+  if (search && String(search).trim()) {
+    const trimmedSearch = String(search).trim();
     const normalizedSearchName = normalizeName(trimmedSearch);
     const normalizedSearchPhone = normalizePhone(trimmedSearch);
 
@@ -165,7 +164,41 @@ export async function getContacts({
     id: 'contacts.id',
   };
   const safeSortColumn = allowedSortColumns[sortBy] || 'contacts.created_at';
-  const safeSortOrder = sortOrder.toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
+  const safeSortOrder = String(sortOrder).toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
+  const orderByClause =
+    safeSortColumn === 'contacts.id'
+      ? `ORDER BY contacts.id ${safeSortOrder}`
+      : `ORDER BY ${safeSortColumn} ${safeSortOrder}, contacts.id ${safeSortOrder}`;
+
+  return {
+    whereClause,
+    orderByClause,
+    values,
+    nextParamIndex: paramIndex,
+  };
+}
+
+/**
+ * Task 2, 4, 5: Get paginated list of contacts with search and filters
+ */
+export async function getContacts({
+  page = 1,
+  limit = 50,
+  search,
+  city_id,
+  source_id,
+  activity_type_id,
+  sortBy = 'created_at',
+  sortOrder = 'DESC',
+}) {
+  const { whereClause, orderByClause, values, nextParamIndex } = buildContactsQueryParts({
+    search,
+    city_id,
+    source_id,
+    activity_type_id,
+    sortBy,
+    sortOrder,
+  });
 
   const offset = (page - 1) * limit;
 
@@ -190,8 +223,8 @@ export async function getContacts({
     LEFT JOIN sources s ON contacts.source_id = s.id
     LEFT JOIN activity_types a ON contacts.activity_type_id = a.id
     ${whereClause}
-    ORDER BY ${safeSortColumn} ${safeSortOrder}
-    LIMIT $${paramIndex} OFFSET $${paramIndex + 1}
+    ${orderByClause}
+    LIMIT $${nextParamIndex} OFFSET $${nextParamIndex + 1}
   `;
 
   values.push(limit, offset);
@@ -362,10 +395,163 @@ export async function deleteContact(id) {
   return { id: result.rows[0].id };
 }
 
+const EXPORT_COLUMN_DEFS = {
+  seq: { ar: '#', en: '#' },
+  phone: { ar: 'رقم الهاتف', en: 'Phone Number' },
+  name: { ar: 'اسم العميل', en: 'Client Name' },
+  source: { ar: 'مصدر البيانات', en: 'Data Source' },
+  city: { ar: 'المدينة', en: 'City' },
+  activity: { ar: 'نوع النشاط', en: 'Activity Type' },
+  created_at: { ar: 'تاريخ الإضافة', en: 'Created At' },
+};
+
+function escapeCsvCell(val) {
+  const str = val === null || val === undefined ? '' : String(val);
+  return `"${str.replace(/"/g, '""')}"`;
+}
+
+function resolveExportColumns(columnsParam, lang = 'ar') {
+  const defaultKeys = ['seq', 'phone', 'name', 'source', 'city', 'activity'];
+  const requested = columnsParam
+    ? String(columnsParam)
+        .split(',')
+        .map((c) => c.trim())
+        .filter((c) => Boolean(EXPORT_COLUMN_DEFS[c]))
+    : defaultKeys;
+
+  const keys = requested.length > 0 ? requested : defaultKeys;
+  const safeLang = lang === 'en' ? 'en' : 'ar';
+
+  return keys.map((key) => ({
+    key,
+    title: EXPORT_COLUMN_DEFS[key][safeLang],
+  }));
+}
+
+function formatContactCsvRow(row, seqNumber, columns) {
+  return columns
+    .map((col) => {
+      let val = '';
+      if (col.key === 'seq') {
+        val = seqNumber;
+      } else if (col.key === 'phone') {
+        val = row.original_phone || row.normalized_phone || '';
+      } else if (col.key === 'name') {
+        val = row.name || '';
+      } else if (col.key === 'source') {
+        val = row.source_name || '—';
+      } else if (col.key === 'city') {
+        val = row.city_name || '—';
+      } else if (col.key === 'activity') {
+        val = row.activity_type_name || '—';
+      } else if (col.key === 'created_at') {
+        val = row.created_at ? new Date(row.created_at).toISOString() : '';
+      }
+      return escapeCsvCell(val);
+    })
+    .join(',');
+}
+
+/**
+ * Streams ALL matching contacts as UTF-8 BOM CSV without any LIMIT/OFFSET pagination.
+ * Uses a PostgreSQL CURSOR when a pooled client is available so large datasets stream in O(1) memory.
+ */
+export async function streamContactsExport({
+  search,
+  city_id,
+  source_id,
+  activity_type_id,
+  sortBy = 'created_at',
+  sortOrder = 'DESC',
+  columns,
+  lang = 'ar',
+  onChunk,
+  batchSize = 1000,
+}) {
+  const { whereClause, orderByClause, values } = buildContactsQueryParts({
+    search,
+    city_id,
+    source_id,
+    activity_type_id,
+    sortBy,
+    sortOrder,
+  });
+
+  const exportCols = resolveExportColumns(columns, lang);
+  const headerLine = exportCols.map((c) => escapeCsvCell(c.title)).join(',');
+  onChunk('\uFEFF' + headerLine + '\r\n');
+
+  const selectSql = `
+    SELECT
+      contacts.id,
+      contacts.original_phone,
+      contacts.normalized_phone,
+      contacts.name,
+      contacts.city_id,
+      c.name AS city_name,
+      contacts.source_id,
+      s.name AS source_name,
+      contacts.activity_type_id,
+      a.name AS activity_type_name,
+      contacts.created_at
+    FROM contacts
+    LEFT JOIN cities c ON contacts.city_id = c.id
+    LEFT JOIN sources s ON contacts.source_id = s.id
+    LEFT JOIN activity_types a ON contacts.activity_type_id = a.id
+    ${whereClause}
+    ${orderByClause}
+  `;
+
+  let exportedCount = 0;
+  const pool = getPool();
+
+  if (pool && typeof pool.connect === 'function') {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN READ ONLY');
+      await client.query(`DECLARE contacts_export_cursor NO SCROLL CURSOR FOR ${selectSql}`, values);
+
+      while (true) {
+        const res = await client.query(`FETCH ${Number(batchSize) || 1000} FROM contacts_export_cursor`);
+        if (!res.rows || res.rows.length === 0) {
+          break;
+        }
+        const lines = res.rows.map((row) => {
+          exportedCount++;
+          return formatContactCsvRow(row, exportedCount, exportCols);
+        });
+        onChunk(lines.join('\r\n') + '\r\n');
+      }
+
+      await client.query('CLOSE contacts_export_cursor');
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  } else {
+    const res = await query(selectSql, values);
+    const rows = res.rows || [];
+    if (rows.length > 0) {
+      const lines = rows.map((row) => {
+        exportedCount++;
+        return formatContactCsvRow(row, exportedCount, exportCols);
+      });
+      onChunk(lines.join('\r\n') + '\r\n');
+    }
+  }
+
+  return { exportedCount };
+}
+
 export default {
   createContact,
   getContacts,
   getContactById,
   updateContact,
   deleteContact,
+  buildContactsQueryParts,
+  streamContactsExport,
 };

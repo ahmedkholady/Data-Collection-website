@@ -18,11 +18,15 @@ import {
 import './ExportPage.css';
 
 export const ExportPage = () => {
-  const { t } = useLanguage();
-  const { records, customColumns } = useRecords();
+  const { t, language } = useLanguage();
+  const { records, pagination, totalDatabaseRecords, activeFilters, customColumns } = useRecords();
 
   // Export scope: 'all' | 'filtered'
   const [exportScope, setExportScope] = useState('all');
+
+  const allCount = totalDatabaseRecords || pagination?.total || records.length;
+  const filteredCount = pagination?.total ?? records.length;
+  const targetCount = exportScope === 'all' ? allCount : filteredCount;
 
   // Standard available columns
   const standardColumns = useMemo(
@@ -81,9 +85,9 @@ export const ExportPage = () => {
     return all.filter((col) => selectedColumnKeys.includes(col.key));
   }, [standardColumns, customColumns, selectedColumnKeys]);
 
-  // Execute CSV Export
+  // Execute Server-Side Streaming CSV Export (unpaginated)
   const handleExport = async () => {
-    if (records.length === 0) {
+    if (targetCount === 0) {
       alert(t('noDataToExport'));
       return;
     }
@@ -97,14 +101,26 @@ export const ExportPage = () => {
     setExportSuccessMsg('');
 
     try {
-      await new Promise((res) => setTimeout(res, 400));
-      const blob = recordsService.generateCsvBlob(records, [
-        { key: 'seq', title: '#' },
-        ...columnsToExport,
-      ]);
+      const standardKeys = standardColumns.map((c) => c.key);
+      const selectedStandardKeys = columnsToExport
+        .map((c) => c.key)
+        .filter((k) => standardKeys.includes(k));
 
-      const dateStr = new Date().toISOString().slice(0, 10);
-      const filename = `data_records_export_${dateStr}.csv`;
+      const exportParams = {
+        columns: ['seq', ...(selectedStandardKeys.length > 0 ? selectedStandardKeys : standardKeys)],
+        lang: language === 'en' ? 'en' : 'ar',
+      };
+
+      if (exportScope === 'filtered' && activeFilters) {
+        if (activeFilters.search) exportParams.search = activeFilters.search;
+        if (activeFilters.city_id) exportParams.city_id = activeFilters.city_id;
+        if (activeFilters.source_id) exportParams.source_id = activeFilters.source_id;
+        if (activeFilters.activity_type_id) exportParams.activity_type_id = activeFilters.activity_type_id;
+        if (activeFilters.sortBy) exportParams.sortBy = activeFilters.sortBy;
+        if (activeFilters.sortOrder) exportParams.sortOrder = activeFilters.sortOrder;
+      }
+
+      const { blob, filename } = await recordsService.exportContactsCsv(exportParams);
       recordsService.triggerDownload(blob, filename);
 
       setExportSuccessMsg(t('exportSuccess'));
@@ -168,7 +184,7 @@ export const ExportPage = () => {
       )}
 
       {/* ── Zero Records Honest Warning ── */}
-      {records.length === 0 ? (
+      {allCount === 0 ? (
         <div className="placeholder-card" style={{ padding: '2.5rem', textAlign: 'center' }}>
           <Database size={42} style={{ margin: '0 auto 1rem', color: 'var(--text-muted)', opacity: 0.5 }} />
           <h3 style={{ fontSize: '1.2rem', fontWeight: 700, marginBottom: '0.5rem', color: 'var(--text-primary)' }}>
@@ -224,7 +240,7 @@ export const ExportPage = () => {
                     {t('exportScopeAll')}
                   </span>
                   <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                    {records.length} {t('recordsCount')}
+                    {allCount.toLocaleString()} {t('recordsCount')}
                   </span>
                 </div>
               </label>
@@ -254,7 +270,7 @@ export const ExportPage = () => {
                     {t('exportScopeFiltered')}
                   </span>
                   <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                    {records.length} {t('recordsCount')} (مع الفلاتر الحالية)
+                    {filteredCount.toLocaleString()} {t('recordsCount')} (مع الفلاتر الحالية)
                   </span>
                 </div>
               </label>
@@ -388,7 +404,7 @@ export const ExportPage = () => {
           >
             <div>
               <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-                الملخص: سيتم تصدير <strong>{records.length}</strong> سجل متضمناً <strong>{columnsToExport.length}</strong> حقل.
+                الملخص: سيتم تصدير <strong>{targetCount.toLocaleString()}</strong> سجل متضمناً <strong>{columnsToExport.length}</strong> حقل.
               </span>
             </div>
 

@@ -7,10 +7,10 @@ import './SettingsPage.css';
 
 export const SettingsPage = () => {
   const { t } = useLanguage();
-  const { credentials, updateCredentials } = useAuth();
+  const { currentUser, updateCredentials } = useAuth();
 
   // Change credentials state
-  const [newUsername, setNewUsername] = useState(credentials.username);
+  const [newUsername, setNewUsername] = useState(currentUser?.username || 'admin');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [statusMessage, setStatusMessage] = useState(null); // { type: 'success' | 'error', text: '' }
@@ -26,19 +26,28 @@ export const SettingsPage = () => {
       setStatusMessage({ type: 'error', text: 'كلمة المرور الجديدة مطلوبة!' });
       return;
     }
+    if (newPassword.length < 6) {
+      setStatusMessage({ type: 'error', text: 'كلمة المرور يجب أن لا تقل عن 6 أحرف!' });
+      return;
+    }
     if (newPassword !== confirmPassword) {
       setStatusMessage({ type: 'error', text: t('passwordsDoNotMatch') });
       return;
     }
 
     setIsSaving(true);
-    await new Promise((res) => setTimeout(res, 500));
-    updateCredentials(newUsername, newPassword);
+    setStatusMessage(null);
+
+    const res = await updateCredentials(newUsername, newPassword);
     setIsSaving(false);
 
-    setStatusMessage({ type: 'success', text: t('credentialsUpdated') });
-    setNewPassword('');
-    setConfirmPassword('');
+    if (res.success) {
+      setStatusMessage({ type: 'success', text: t('credentialsUpdated') });
+      setNewPassword('');
+      setConfirmPassword('');
+    } else {
+      setStatusMessage({ type: 'error', text: res.error || 'فشل تحديث بيانات الحساب' });
+    }
   };
 
   return (
@@ -53,7 +62,7 @@ export const SettingsPage = () => {
         </p>
       </div>
 
-      {/* ── Change Credentials Card (Jimmy's feature for client) ── */}
+      {/* ── Change Credentials Card ── */}
       <div className="placeholder-card" style={{ padding: '1.5rem', maxWidth: '600px' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', marginBottom: '1rem', color: 'var(--primary)' }}>
           <KeyRound size={22} />
@@ -62,7 +71,7 @@ export const SettingsPage = () => {
           </h3>
         </div>
         <p style={{ color: 'var(--text-secondary)', fontSize: '0.88rem', marginBottom: '1.25rem' }}>
-          يمكنك من هنا تغيير اسم المستخدم أو كلمة المرور الخاصة بحساب الإدارة (admin).
+          يمكنك من هنا تغيير اسم المستخدم أو كلمة المرور الخاصة بحساب الإدارة على الخادم.
         </p>
 
         {statusMessage && (
@@ -98,29 +107,31 @@ export const SettingsPage = () => {
           <Input
             label={t('newPassword')}
             type="password"
-            placeholder="أدخل كلمة المرور الجديدة..."
             value={newPassword}
             onChange={(e) => setNewPassword(e.target.value)}
             icon={<Lock size={16} />}
             required
+            autoComplete="new-password"
           />
 
           <Input
             label={t('confirmPassword')}
             type="password"
-            placeholder="أعد إدخال كلمة المرور..."
             value={confirmPassword}
             onChange={(e) => setConfirmPassword(e.target.value)}
             icon={<Lock size={16} />}
             required
+            autoComplete="new-password"
           />
 
-          <div style={{ marginTop: '0.5rem', display: 'flex', justifyContent: 'flex-end' }}>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '0.5rem' }}>
             <Button
               type="submit"
               variant="primary"
+              size="md"
               icon={<Save size={16} />}
               isLoading={isSaving}
+              disabled={isSaving}
             >
               {t('save')}
             </Button>

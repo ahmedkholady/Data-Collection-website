@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useLanguage } from '../../context/LanguageContext';
 import { useRecords } from '../../context/RecordsContext';
 import { recordsService } from '../../services/recordsService';
@@ -23,22 +23,25 @@ import {
 } from 'lucide-react';
 import './RecordsPage.css';
 
-const DATA_SOURCE_OPTIONS = [
-  { value: 'إدخال يدوي', label: 'إدخال يدوي / Manual Entry' },
-  { value: 'ملف Excel', label: 'ملف Excel / Imported File' },
-  { value: 'فيسبوك', label: 'إعلانات فيسبوك / Facebook' },
-  { value: 'واتساب', label: 'واتساب / WhatsApp Campaign' },
-  { value: 'موقع إلكتروني', label: 'موقع إلكتروني / Website Form' },
-  { value: 'أخرى', label: 'أخرى / Other' },
-];
-
 export const RecordsPage = () => {
-  const { t, dir } = useLanguage();
+  const { t, dir, language } = useLanguage();
   const {
     records,
+    pagination,
+    isLoading,
+    error: recordsError,
+    cities,
+    sources,
+    activityTypes,
+    isLookupsLoading,
+    lookupsError,
+    loadLookups,
+    fetchRecords,
     customColumns,
     dataSources,
     isBackendHealthy,
+    isCheckingBackend,
+    dbReadiness,
     addRecord,
     updateRecord,
     deleteRecord,
@@ -46,12 +49,48 @@ export const RecordsPage = () => {
     removeCustomColumn,
   } = useRecords();
 
-  // Search state
+  // Search & filter state
   const [searchTerm, setSearchTerm] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [isSearching, setIsSearching] = useState(false);
-
-  // Filter state
   const [sourceFilter, setSourceFilter] = useState('');
+
+  // Server-side pagination & sorting state
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
+  const [sortConfig, setSortConfig] = useState({ sortBy: 'created_at', sortOrder: 'DESC' });
+  const isInitialMountRef = useRef(true);
+
+  useEffect(() => {
+    setIsSearching(true);
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchTerm.trim());
+      setIsSearching(false);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
+
+  useEffect(() => {
+    if (isInitialMountRef.current) {
+      isInitialMountRef.current = false;
+      if (!debouncedSearch && !sourceFilter && currentPage === 1 && pageSize === 50 && sortConfig.sortBy === 'created_at' && sortConfig.sortOrder === 'DESC') {
+        return;
+      }
+    }
+
+    const params = {
+      page: currentPage,
+      limit: pageSize,
+      sortBy: sortConfig.sortBy,
+      sortOrder: sortConfig.sortOrder,
+    };
+    if (debouncedSearch) params.search = debouncedSearch;
+    if (sourceFilter && /^\d+$/.test(String(sourceFilter))) {
+      params.source_id = Number(sourceFilter);
+    }
+
+    fetchRecords(params).catch(() => {});
+  }, [currentPage, pageSize, debouncedSearch, sourceFilter, sortConfig, fetchRecords]);
 
   // Dynamic custom columns state
   const [newColumnName, setNewColumnName] = useState('');
@@ -60,25 +99,112 @@ export const RecordsPage = () => {
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingRecord, setEditingRecord] = useState(null);
 
-  // Form state
+  // Form state storing lookup foreign keys as integer/empty string
   const [formData, setFormData] = useState({
     phone: '',
     name: '',
-    source: 'إدخال يدوي',
-    city: '',
-    activity: '',
+    city_id: '',
+    source_id: '',
+    activity_type_id: '',
     customValues: {},
   });
   const [formErrors, setFormErrors] = useState({});
+  const [saveError, setSaveError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
   const [exportMessage, setExportMessage] = useState('');
+
+  // Lookup options derived from backend lookup tables
+  const cityOptions = useMemo(() => {
+    if (isLookupsLoading && cities.length === 0) {
+      return [{ value: '', label: 'جاري تحميل المدن...' }];
+    }
+    if (lookupsError && cities.length === 0) {
+      return [{ value: '', label: 'تعذر تحميل المدن' }];
+    }
+    if (cities.length === 0) {
+      return [{ value: '', label: '(لا توجد مدن مسجلة)' }];
+    }
+
+    const opts = [{ value: '', label: '-- بدون تحديد --' }];
+    if (editingRecord?.city_id && !cities.some((c) => String(c.id) === String(editingRecord.city_id))) {
+      opts.push({
+        value: String(editingRecord.city_id),
+        label: editingRecord.city_name || `مدينة #${editingRecord.city_id}`,
+      });
+    }
+    cities.forEach((c) => {
+      opts.push({ value: String(c.id), label: c.name });
+    });
+    return opts;
+  }, [cities, isLookupsLoading, lookupsError, editingRecord]);
+
+  const sourceOptions = useMemo(() => {
+    if (isLookupsLoading && sources.length === 0) {
+      return [{ value: '', label: 'جاري تحميل المصادر...' }];
+    }
+    if (lookupsError && sources.length === 0) {
+      return [{ value: '', label: 'تعذر تحميل المصادر' }];
+    }
+    if (sources.length === 0) {
+      return [{ value: '', label: '(لا توجد مصادر مسجلة)' }];
+    }
+
+    const opts = [{ value: '', label: '-- بدون تحديد --' }];
+    if (editingRecord?.source_id && !sources.some((s) => String(s.id) === String(editingRecord.source_id))) {
+      opts.push({
+        value: String(editingRecord.source_id),
+        label: editingRecord.source_name || `مصدر #${editingRecord.source_id}`,
+      });
+    }
+    sources.forEach((s) => {
+      opts.push({ value: String(s.id), label: s.name });
+    });
+    return opts;
+  }, [sources, isLookupsLoading, lookupsError, editingRecord]);
+
+  const activityOptions = useMemo(() => {
+    if (isLookupsLoading && activityTypes.length === 0) {
+      return [{ value: '', label: 'جاري تحميل أنواع النشاط...' }];
+    }
+    if (lookupsError && activityTypes.length === 0) {
+      return [{ value: '', label: 'تعذر تحميل أنواع النشاط' }];
+    }
+    if (activityTypes.length === 0) {
+      return [{ value: '', label: '(لا توجد أنشطة مسجلة)' }];
+    }
+
+    const opts = [{ value: '', label: '-- بدون تحديد --' }];
+    if (editingRecord?.activity_type_id && !activityTypes.some((a) => String(a.id) === String(editingRecord.activity_type_id))) {
+      opts.push({
+        value: String(editingRecord.activity_type_id),
+        label: editingRecord.activity_type_name || `نشاط #${editingRecord.activity_type_id}`,
+      });
+    }
+    activityTypes.forEach((a) => {
+      opts.push({ value: String(a.id), label: a.name });
+    });
+    return opts;
+  }, [activityTypes, isLookupsLoading, lookupsError, editingRecord]);
 
   // ── Handlers ──────────────────────────────────────────────
 
   const handleSearchChange = (e) => {
     setSearchTerm(e.target.value);
-    setIsSearching(true);
-    setTimeout(() => setIsSearching(false), 200);
+    setCurrentPage(1);
+  };
+
+  const handleSortChange = (colKey, order) => {
+    if (!colKey) {
+      setSortConfig({ sortBy: 'created_at', sortOrder: 'DESC' });
+    } else if (colKey === 'phone') {
+      setSortConfig({ sortBy: 'normalized_phone', sortOrder: order.toUpperCase() });
+    } else if (colKey === 'name') {
+      setSortConfig({ sortBy: 'name', sortOrder: order.toUpperCase() });
+    } else {
+      setSortConfig({ sortBy: 'created_at', sortOrder: order.toUpperCase() });
+    }
+    setCurrentPage(1);
   };
 
   // Add custom column
@@ -97,41 +223,53 @@ export const RecordsPage = () => {
   // Open modal for add
   const handleOpenAdd = () => {
     setEditingRecord(null);
+    setSaveError('');
     setFormData({
       phone: '',
       name: '',
-      source: 'إدخال يدوي',
-      city: '',
-      activity: '',
+      city_id: '',
+      source_id: '',
+      activity_type_id: '',
       customValues: {},
     });
     setFormErrors({});
     setIsAddModalOpen(true);
+    if (cities.length === 0 && sources.length === 0 && activityTypes.length === 0 && !isLookupsLoading) {
+      loadLookups();
+    }
   };
 
   // Open modal for edit
   const handleOpenEdit = (record) => {
     setEditingRecord(record);
+    setSaveError('');
     const customVals = {};
     customColumns.forEach((col) => {
       customVals[col.id] = record[col.id] || '';
     });
     setFormData({
-      phone: record.phone || '',
+      phone: record.phone || record.original_phone || '',
       name: record.name || '',
-      source: record.source || 'إدخال يدوي',
-      city: record.city === '—' ? '' : record.city || '',
-      activity: record.activity === '—' ? '' : record.activity || '',
+      city_id: record.city_id ? String(record.city_id) : '',
+      source_id: record.source_id ? String(record.source_id) : '',
+      activity_type_id: record.activity_type_id ? String(record.activity_type_id) : '',
       customValues: customVals,
     });
     setFormErrors({});
     setIsAddModalOpen(true);
+    if (cities.length === 0 && sources.length === 0 && activityTypes.length === 0 && !isLookupsLoading) {
+      loadLookups();
+    }
   };
 
-  // Delete record
-  const handleDeleteRecord = (id) => {
+  // Delete record via backend API
+  const handleDeleteRecord = async (id) => {
     if (window.confirm(t('confirmDelete'))) {
-      deleteRecord(id);
+      try {
+        await deleteRecord(id);
+      } catch (err) {
+        alert(err.message || 'فشل حذف جهة الاتصال');
+      }
     }
   };
 
@@ -140,6 +278,9 @@ export const RecordsPage = () => {
     setFormData((prev) => ({ ...prev, [field]: e.target.value }));
     if (formErrors[field]) {
       setFormErrors((prev) => ({ ...prev, [field]: '' }));
+    }
+    if (saveError) {
+      setSaveError('');
     }
   };
 
@@ -167,7 +308,7 @@ export const RecordsPage = () => {
     return errors;
   };
 
-  // Save record (Add or Edit)
+  // Save record (Add or Edit via backend API)
   const handleSave = async () => {
     const errors = validateForm();
     if (Object.keys(errors).length > 0) {
@@ -176,93 +317,71 @@ export const RecordsPage = () => {
     }
 
     setIsSaving(true);
-    await new Promise((res) => setTimeout(res, 300));
+    setSaveError('');
 
-    if (editingRecord) {
-      updateRecord(editingRecord.id, {
+    try {
+      const payload = {
         phone: formData.phone.trim(),
         name: formData.name.trim(),
-        source: formData.source,
-        city: formData.city.trim() || '—',
-        activity: formData.activity.trim() || '—',
-        ...formData.customValues,
-      });
-    } else {
-      addRecord({
-        phone: formData.phone.trim(),
-        name: formData.name.trim(),
-        source: formData.source,
-        city: formData.city.trim() || '—',
-        activity: formData.activity.trim() || '—',
+        city_id: formData.city_id ? Number(formData.city_id) : null,
+        source_id: formData.source_id ? Number(formData.source_id) : null,
+        activity_type_id: formData.activity_type_id ? Number(formData.activity_type_id) : null,
         customValues: formData.customValues,
-      });
-    }
+      };
 
-    setIsSaving(false);
-    setIsAddModalOpen(false);
+      if (editingRecord) {
+        await updateRecord(editingRecord.id, payload);
+      } else {
+        await addRecord(payload);
+      }
+      setIsAddModalOpen(false);
+    } catch (err) {
+      setSaveError(err.message || 'فشل حفظ جهة الاتصال');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
-  // Instant CSV export handler
-  const handleExportCsv = () => {
-    if (filteredRecords.length === 0) {
+  // Streaming CSV export handler (exports ALL matching records from PostgreSQL, ignoring pagination)
+  const handleExportCsv = async () => {
+    const matchingTotal = pagination?.total ?? filteredRecords.length;
+    if (matchingTotal === 0 && filteredRecords.length === 0) {
       alert(t('noDataToExport'));
       return;
     }
 
+    setIsExporting(true);
     try {
-      const exportCols = [
-        { key: 'seq', title: '#' },
-        { key: 'phone', title: t('phoneNumber') },
-        { key: 'name', title: t('clientName') },
-        { key: 'source', title: t('dataSource') },
-        { key: 'city', title: t('city') },
-        { key: 'activity', title: t('activityType') },
-        ...customColumns.map((col) => ({ key: col.id, title: col.name })),
-      ];
+      const exportParams = {
+        sortBy: sortConfig.sortBy,
+        sortOrder: sortConfig.sortOrder,
+        columns: ['seq', 'phone', 'name', 'source', 'city', 'activity'],
+        lang: language === 'en' ? 'en' : 'ar',
+      };
+      if (debouncedSearch) exportParams.search = debouncedSearch;
+      if (sourceFilter && /^\d+$/.test(String(sourceFilter))) {
+        exportParams.source_id = Number(sourceFilter);
+      }
 
-      const blob = recordsService.generateCsvBlob(filteredRecords, exportCols);
-      const filename = `records_export_${new Date().toISOString().slice(0, 10)}.csv`;
+      const { blob, filename } = await recordsService.exportContactsCsv(exportParams);
       recordsService.triggerDownload(blob, filename);
 
       setExportMessage(t('exportSuccess'));
       setTimeout(() => setExportMessage(''), 4000);
     } catch (e) {
       alert('Error during export: ' + e.message);
+    } finally {
+      setIsExporting(false);
     }
   };
 
-  // Filtered records by search term & source
+  // Records for the current page (server-side search & source_id filtering applied via API)
   const filteredRecords = useMemo(() => {
-    let result = records;
-
-    if (sourceFilter) {
-      result = result.filter((r) => r.source === sourceFilter);
+    if (sourceFilter && !/^\d+$/.test(String(sourceFilter))) {
+      return records.filter((r) => r.source === sourceFilter);
     }
-
-    if (searchTerm.trim()) {
-      const term = searchTerm.toLowerCase().trim();
-      result = result.filter((r) => {
-        const matchPhone = String(r.phone || '').toLowerCase().includes(term);
-        const matchName = String(r.name || '').toLowerCase().includes(term);
-        const matchSource = String(r.source || '').toLowerCase().includes(term);
-        const matchCity = String(r.city || '').toLowerCase().includes(term);
-        const matchActivity = String(r.activity || '').toLowerCase().includes(term);
-        const matchCustom = customColumns.some((col) =>
-          String(r[col.id] || '').toLowerCase().includes(term)
-        );
-        return (
-          matchPhone ||
-          matchName ||
-          matchSource ||
-          matchCity ||
-          matchActivity ||
-          matchCustom
-        );
-      });
-    }
-
-    return result;
-  }, [records, searchTerm, sourceFilter, customColumns]);
+    return records;
+  }, [records, sourceFilter]);
 
   // Table columns configuration
   const tableColumns = useMemo(() => {
@@ -403,26 +522,45 @@ export const RecordsPage = () => {
   }, [t, customColumns]);
 
   return (
-    <div
-      className="page-container records-page-container"
-    >
-      {/* ── Status Banner (Storage notice) ── */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: '0.75rem',
-          padding: '0.75rem 1rem',
-          borderRadius: 'var(--radius-sm)',
-          backgroundColor: 'rgba(59, 130, 246, 0.08)',
-          border: '1px solid rgba(59, 130, 246, 0.25)',
-          fontSize: '0.85rem',
-          color: 'var(--text-primary)',
-        }}
-      >
-        <Info size={18} style={{ color: 'var(--primary)', flexShrink: 0 }} />
-        <span>{t('clientSessionNotice')}</span>
-      </div>
+    <div className="page-container records-page-container">
+      {/* ── Database Connectivity Warning (only shown when PostgreSQL readiness check fails) ── */}
+      {!isCheckingBackend && !dbReadiness.dbOk && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.75rem',
+            padding: '0.75rem 1rem',
+            borderRadius: 'var(--radius-sm)',
+            backgroundColor: 'rgba(245, 158, 11, 0.08)',
+            border: '1px solid rgba(245, 158, 11, 0.3)',
+            fontSize: '0.85rem',
+            color: 'var(--text-primary)',
+          }}
+        >
+          <AlertCircle size={18} style={{ color: '#f59e0b', flexShrink: 0 }} />
+          <span>{t('dbDisconnectedNotice')}</span>
+        </div>
+      )}
+
+      {recordsError && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.75rem',
+            padding: '0.75rem 1rem',
+            borderRadius: 'var(--radius-sm)',
+            backgroundColor: 'rgba(239, 68, 68, 0.08)',
+            border: '1px solid rgba(239, 68, 68, 0.25)',
+            fontSize: '0.85rem',
+            color: '#ef4444',
+          }}
+        >
+          <AlertCircle size={18} style={{ flexShrink: 0 }} />
+          <span>{recordsError}</span>
+        </div>
+      )}
 
       {exportMessage && (
         <div
@@ -470,6 +608,8 @@ export const RecordsPage = () => {
             variant="outline"
             icon={<Download size={18} />}
             onClick={handleExportCsv}
+            isLoading={isExporting}
+            disabled={isExporting}
           >
             {t('exportExcel')}
           </Button>
@@ -507,7 +647,10 @@ export const RecordsPage = () => {
           <div style={{ minWidth: '200px' }}>
             <select
               value={sourceFilter}
-              onChange={(e) => setSourceFilter(e.target.value)}
+              onChange={(e) => {
+                setSourceFilter(e.target.value);
+                setCurrentPage(1);
+              }}
               style={{
                 width: '100%',
                 padding: '0.6rem 0.85rem',
@@ -520,11 +663,17 @@ export const RecordsPage = () => {
               }}
             >
               <option value="">{t('allSources')}</option>
-              {DATA_SOURCE_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
+              {sources.length > 0
+                ? sources.map((s) => (
+                    <option key={s.id} value={String(s.id)}>
+                      {s.name}
+                    </option>
+                  ))
+                : dataSources.map((sourceName) => (
+                    <option key={sourceName} value={sourceName}>
+                      {sourceName}
+                    </option>
+                  ))}
             </select>
           </div>
 
@@ -691,19 +840,59 @@ export const RecordsPage = () => {
               color: 'var(--text-primary)',
             }}
           >
-            {t('recordsTable')} ({filteredRecords.length})
+            {t('recordsTable')} ({(pagination?.total ?? filteredRecords.length).toLocaleString()})
           </h3>
           <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
             {t('sortHint')}
           </span>
         </div>
 
-        <Table
-          columns={tableColumns}
-          data={filteredRecords}
-          emptyText={searchTerm || sourceFilter ? t('noRecordsFound') : t('noRecordsYet')}
-          defaultPageSize={10}
-        />
+        {recordsError && !isLoading && records.length === 0 ? (
+          <div
+            className="placeholder-card"
+            style={{
+              padding: '2.5rem 1.5rem',
+              textAlign: 'center',
+              border: '1px solid rgba(239, 68, 68, 0.25)',
+              backgroundColor: 'rgba(239, 68, 68, 0.04)',
+            }}
+          >
+            <AlertCircle size={36} style={{ color: '#ef4444', margin: '0 auto 0.75rem' }} />
+            <h4 style={{ fontSize: '1.05rem', fontWeight: 700, color: 'var(--text-primary)', marginBottom: '0.4rem' }}>
+              {t('recordsLoadErrorTitle')}
+            </h4>
+            <p style={{ fontSize: '0.88rem', color: 'var(--text-secondary)', marginBottom: '1.25rem' }}>
+              {recordsError}
+            </p>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => fetchRecords({ page: currentPage, limit: pageSize }).catch(() => {})}
+            >
+              {t('retryBtn')}
+            </Button>
+          </div>
+        ) : (
+          <Table
+            columns={tableColumns}
+            data={filteredRecords}
+            isLoading={isLoading}
+            emptyText={searchTerm || sourceFilter ? t('noRecordsFound') : t('noRecordsYet')}
+            defaultPageSize={50}
+            onSortChange={handleSortChange}
+            serverPagination={{
+              page: pagination?.page || currentPage,
+              limit: pagination?.limit || pageSize,
+              total: pagination?.total ?? filteredRecords.length,
+              totalPages: pagination?.totalPages || 1,
+              onPageChange: (nextPage) => setCurrentPage(nextPage),
+              onLimitChange: (nextLimit) => {
+                setPageSize(nextLimit);
+                setCurrentPage(1);
+              },
+            }}
+          />
+        )}
       </div>
 
       {/* ── Add / Edit Record Modal ── */}
@@ -734,6 +923,45 @@ export const RecordsPage = () => {
         }
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.1rem' }}>
+          {saveError && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.6rem',
+                padding: '0.75rem 1rem',
+                borderRadius: 'var(--radius-sm)',
+                backgroundColor: 'rgba(239, 68, 68, 0.1)',
+                border: '1px solid rgba(239, 68, 68, 0.3)',
+                color: '#ef4444',
+                fontSize: '0.85rem',
+                fontWeight: 500,
+              }}
+            >
+              <AlertCircle size={18} style={{ flexShrink: 0 }} />
+              <span>{saveError}</span>
+            </div>
+          )}
+
+          {lookupsError && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.6rem',
+                padding: '0.65rem 0.9rem',
+                borderRadius: 'var(--radius-sm)',
+                backgroundColor: 'rgba(245, 158, 11, 0.1)',
+                border: '1px solid rgba(245, 158, 11, 0.3)',
+                color: '#d97706',
+                fontSize: '0.8rem',
+              }}
+            >
+              <AlertCircle size={16} style={{ flexShrink: 0 }} />
+              <span>تنبيه: تعذر تحميل القوائم المرجعية من الخادم ({lookupsError}). يمكنك المتابعة بحفظ الاسم ورقم الهاتف.</span>
+            </div>
+          )}
+
           {/* 1. Phone Number */}
           <Input
             label={t('phoneNumber')}
@@ -757,30 +985,34 @@ export const RecordsPage = () => {
             error={formErrors.name}
           />
 
-          {/* 3. Data Source */}
+          {/* 3. Data Source (Lookup dropdown populated from /api/sources) */}
           <Select
             label={t('dataSource')}
-            options={DATA_SOURCE_OPTIONS}
-            value={formData.source}
-            onChange={handleFormChange('source')}
+            placeholder=""
+            options={sourceOptions}
+            value={formData.source_id}
+            onChange={handleFormChange('source_id')}
+            disabled={isLookupsLoading}
           />
 
-          {/* 4. City */}
-          <Input
+          {/* 4. City (Lookup dropdown populated from /api/cities) */}
+          <Select
             label={t('city')}
-            placeholder={t('cityPlaceholder')}
-            icon={<MapPin size={16} />}
-            value={formData.city}
-            onChange={handleFormChange('city')}
+            placeholder=""
+            options={cityOptions}
+            value={formData.city_id}
+            onChange={handleFormChange('city_id')}
+            disabled={isLookupsLoading}
           />
 
-          {/* 5. Activity Type */}
-          <Input
+          {/* 5. Activity Type (Lookup dropdown populated from /api/activity-types) */}
+          <Select
             label={t('activityType')}
-            placeholder={t('activityTypePlaceholder')}
-            icon={<Briefcase size={16} />}
-            value={formData.activity}
-            onChange={handleFormChange('activity')}
+            placeholder=""
+            options={activityOptions}
+            value={formData.activity_type_id}
+            onChange={handleFormChange('activity_type_id')}
+            disabled={isLookupsLoading}
           />
 
           {/* Dynamic Inputs for custom columns */}
