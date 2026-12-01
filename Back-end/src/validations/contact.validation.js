@@ -48,6 +48,20 @@ export const queryContactsSchema = z.object({
 });
 
 /**
+ * Validation schema for exporting contacts CSV (no page/limit pagination)
+ */
+export const exportContactsSchema = z.object({
+  search: z.string().trim().optional(),
+  city_id: z.coerce.number().int().positive().optional(),
+  source_id: z.coerce.number().int().positive().optional(),
+  activity_type_id: z.coerce.number().int().positive().optional(),
+  sortBy: z.enum(['created_at', 'name', 'normalized_phone', 'id']).default('created_at'),
+  sortOrder: z.enum(['ASC', 'DESC', 'asc', 'desc']).default('DESC'),
+  columns: z.string().trim().optional(),
+  lang: z.enum(['ar', 'en']).default('ar'),
+});
+
+/**
  * Validation schema for contact ID parameter (:id)
  */
 export const contactIdParamSchema = z.object({
@@ -58,5 +72,6 @@ export default {
   createContactSchema,
   updateContactSchema,
   queryContactsSchema,
+  exportContactsSchema,
   contactIdParamSchema,
 };

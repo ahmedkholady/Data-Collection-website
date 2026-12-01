@@ -1,7 +1,6 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { useLanguage } from '../../context/LanguageContext';
 import { useRecords } from '../../context/RecordsContext';
-import { recordsService } from '../../services/recordsService';
 import { Button } from '../../components';
 import {
   Upload,
@@ -17,6 +16,8 @@ import {
   ArrowRight,
   ArrowLeft,
   Info,
+  Clock,
+  RefreshCw,
 } from 'lucide-react';
 import './ImportPage.css';
 
@@ -24,7 +25,14 @@ const MAX_FILE_SIZE_BYTES = 500 * 1024 * 1024; // 500 MB
 
 export const ImportPage = () => {
   const { t, dir } = useLanguage();
-  const { importBatch } = useRecords();
+  const {
+    importBatchFromFile,
+    importHistory,
+    isImportHistoryLoading,
+    fetchImportHistory,
+    lastImportResult,
+    setLastImportResult,
+  } = useRecords();
   const fileInputRef = useRef(null);
 
   // File state
@@ -40,14 +48,42 @@ export const ImportPage = () => {
   const [sampleLines, setSampleLines] = useState([]);
   const [isProcessing, setIsProcessing] = useState(false);
   const [progress, setProgress] = useState(0);
-  const [importResult, setImportResult] = useState(null);
+  const [importError, setImportError] = useState('');
+
+  // Ensure import history is fresh when visiting ImportPage
+  useEffect(() => {
+    fetchImportHistory();
+  }, [fetchImportHistory]);
+
+  const importResult = lastImportResult;
+
+  // Read first N lines from text files for preview without loading entire file
+  const readSampleLines = (file, maxLines = 6) => {
+    return new Promise((resolve, reject) => {
+      const sliceSize = Math.min(file.size, 64 * 1024); // first 64KB only
+      const reader = new FileReader();
+      const blob = file.slice(0, sliceSize);
+      reader.onload = (e) => {
+        try {
+          const text = e.target.result;
+          const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
+          resolve(lines.slice(0, maxLines));
+        } catch (err) {
+          reject(err);
+        }
+      };
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(blob, 'utf-8');
+    });
+  };
 
   // File selection validator
   const handleFile = async (file) => {
     if (!file) return;
 
     setFileError('');
-    setImportResult(null);
+    setImportError('');
+    setLastImportResult(null);
     setSampleLines([]);
 
     // Check size <= 500 MB
@@ -67,10 +103,10 @@ export const ImportPage = () => {
 
     setSelectedFile(file);
 
-    // Read sample lines if text/csv
+    // Read sample lines if text/csv/txt for preview
     if (ext === 'csv' || ext === 'txt') {
       try {
-        const lines = await recordsService.readSampleLines(file, 6);
+        const lines = await readSampleLines(file, 6);
         setSampleLines(lines);
       } catch (e) {
         console.warn('Could not read sample lines:', e);
@@ -98,8 +134,9 @@ export const ImportPage = () => {
   const handleReset = () => {
     setSelectedFile(null);
     setFileError('');
+    setImportError('');
     setSampleLines([]);
-    setImportResult(null);
+    setLastImportResult(null);
     setProgress(0);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
@@ -112,68 +149,41 @@ export const ImportPage = () => {
     return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
   };
 
-  // Execute Import
+  // Execute Import via backend
   const handleStartImport = async () => {
-    if (!selectedFile) return;
+    if (!selectedFile || isProcessing) return;
+
+    const ext = selectedFile.name.split('.').pop().toLowerCase();
+
+    // XLSX/XLS: surface a clear limitation notice, do not attempt upload
+    if (ext === 'xlsx' || ext === 'xls') {
+      setImportError(
+        'ملفات Excel (.xlsx/.xls) غير مدعومة حالياً للاستيراد المباشر. يرجى حفظ الملف بصيغة CSV أو TXT وإعادة المحاولة.'
+      );
+      return;
+    }
 
     setIsProcessing(true);
-    setProgress(15);
+    setProgress(0);
+    setImportError('');
+    setLastImportResult(null);
 
-    // Simulate progress while processing
-    const timer = setInterval(() => {
-      setProgress((prev) => {
-        if (prev >= 90) {
-          clearInterval(timer);
-          return 90;
-        }
-        return prev + 25;
-      });
-    }, 200);
+    try {
+      const result = await importBatchFromFile(
+        selectedFile,
+        { delimiter, hasHeader },
+        (pct) => setProgress(pct)
+      );
 
-    // Parse sample records to add to local session
-    setTimeout(() => {
-      clearInterval(timer);
+      setLastImportResult(result);
       setProgress(100);
-
-      // Extract records from sample lines if available
-      const parsedRecords = [];
-      if (sampleLines.length > 0) {
-        const startIdx = hasHeader ? 1 : 0;
-        for (let i = startIdx; i < sampleLines.length; i++) {
-          const parts = sampleLines[i].split(delimiter).map((p) => p.replace(/^"|"$/g, '').trim());
-          if (parts.length >= 2) {
-            parsedRecords.push({
-              phone: parts[0] || '05' + Math.floor(10000000 + Math.random() * 90000000),
-              name: parts[1] || 'سجل مستورد',
-              source: selectedFile.name,
-              city: parts[2] || '—',
-              activity: parts[3] || '—',
-            });
-          }
-        }
-      }
-
-      // If no valid text lines (e.g. binary xlsx), create structured placeholder entries
-      if (parsedRecords.length === 0) {
-        parsedRecords.push({
-          phone: '+9665' + Math.floor(10000000 + Math.random() * 90000000),
-          name: 'سجل تجريبي مستورد',
-          source: selectedFile.name,
-          city: 'الرياض',
-          activity: 'استيراد بيانات',
-        });
-      }
-
-      const importedCount = importBatch(parsedRecords);
-
-      setImportResult({
-        totalRows: parsedRecords.length + 2,
-        successful: importedCount,
-        skipped: 2,
-      });
-
+    } catch (err) {
+      const msg = err?.message || 'حدث خطأ غير متوقع أثناء الاستيراد';
+      setImportError(msg);
+      setProgress(0);
+    } finally {
       setIsProcessing(false);
-    }, 1000);
+    }
   };
 
   return (
@@ -188,7 +198,7 @@ export const ImportPage = () => {
         </p>
       </div>
 
-      {/* ── Architectural Notice ── */}
+      {/* ── Backend Notice ── */}
       <div
         style={{
           display: 'flex',
@@ -203,7 +213,10 @@ export const ImportPage = () => {
         }}
       >
         <Info size={18} style={{ color: 'var(--primary)', flexShrink: 0 }} />
-        <span>{t('importLargeFileNotice')}</span>
+        <span>
+          الاستيراد يتم عبر خادم API بمعالجة streaming للملفات الكبيرة. الملفات المدعومة: CSV, TXT
+          (حتى 500 ميغابايت). ملفات Excel تحتاج إلى تحويلها لـ CSV أولاً.
+        </span>
       </div>
 
       {/* ── File Upload Dropzone ── */}
@@ -310,7 +323,7 @@ export const ImportPage = () => {
                 </div>
               </div>
 
-              <Button variant="ghost" size="sm" icon={<RotateCcw size={15} />} onClick={handleReset}>
+              <Button variant="ghost" size="sm" icon={<RotateCcw size={15} />} onClick={handleReset} disabled={isProcessing}>
                 {t('cancel')}
               </Button>
             </div>
@@ -331,6 +344,7 @@ export const ImportPage = () => {
                 <select
                   value={delimiter}
                   onChange={(e) => setDelimiter(e.target.value)}
+                  disabled={isProcessing}
                   style={{
                     width: '100%',
                     padding: '0.6rem 0.85rem',
@@ -354,6 +368,7 @@ export const ImportPage = () => {
                     type="checkbox"
                     checked={hasHeader}
                     onChange={(e) => setHasHeader(e.target.checked)}
+                    disabled={isProcessing}
                     style={{ width: '18px', height: '18px', accentColor: 'var(--primary)' }}
                   />
                   <span>{t('hasHeaderRow')}</span>
@@ -391,7 +406,53 @@ export const ImportPage = () => {
             </div>
           )}
 
-          {/* Progress / Processing */}
+          {/* Excel format notice */}
+          {['xlsx', 'xls'].includes(selectedFile.name.split('.').pop().toLowerCase()) && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.75rem',
+                padding: '0.85rem 1.1rem',
+                borderRadius: 'var(--radius-sm)',
+                backgroundColor: 'rgba(245, 158, 11, 0.08)',
+                border: '1px solid rgba(245, 158, 11, 0.4)',
+                fontSize: '0.85rem',
+                color: 'var(--text-primary)',
+              }}
+            >
+              <AlertCircle size={18} style={{ color: '#f59e0b', flexShrink: 0 }} />
+              <span>
+                ملفات Excel (.xlsx/.xls) غير مدعومة للاستيراد المباشر. يرجى فتح الملف في Excel وحفظه بصيغة
+                "CSV (محدد بفاصلة)" ثم رفعه مجدداً.
+              </span>
+            </div>
+          )}
+
+          {/* Import error banner */}
+          {importError && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: '0.75rem',
+                padding: '1rem 1.1rem',
+                borderRadius: 'var(--radius-sm)',
+                backgroundColor: 'rgba(239, 68, 68, 0.08)',
+                border: '1px solid rgba(239, 68, 68, 0.3)',
+                fontSize: '0.875rem',
+                color: '#dc2626',
+              }}
+            >
+              <AlertCircle size={18} style={{ flexShrink: 0, marginTop: '0.1rem' }} />
+              <div>
+                <p style={{ fontWeight: 700, marginBottom: '0.25rem' }}>فشل الاستيراد</p>
+                <p style={{ color: 'var(--text-secondary)' }}>{importError}</p>
+              </div>
+            </div>
+          )}
+
+          {/* Progress bar */}
           {isProcessing && (
             <div className="placeholder-card" style={{ padding: '1.5rem', textAlign: 'center' }}>
               <p style={{ fontSize: '0.95rem', fontWeight: 600, marginBottom: '0.75rem', color: 'var(--text-primary)' }}>
@@ -403,51 +464,211 @@ export const ImportPage = () => {
             </div>
           )}
 
-          {/* Import Result Summary */}
-          {importResult && (
-            <div
-              className="placeholder-card"
-              style={{
-                padding: '1.5rem',
-                backgroundColor: 'rgba(16, 185, 129, 0.05)',
-                border: '1px solid rgba(16, 185, 129, 0.3)',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', color: '#10b981', marginBottom: '1rem' }}>
-                <CheckCircle2 size={22} />
-                <h4 style={{ fontSize: '1.1rem', fontWeight: 700 }}>{t('importComplete')}</h4>
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '1rem', marginTop: '0.5rem' }}>
-                <div style={{ padding: '0.75rem', backgroundColor: 'var(--bg-surface)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-color)' }}>
-                  <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>{t('totalRowsRead')}</span>
-                  <p style={{ fontSize: '1.25rem', fontWeight: 800 }}>{importResult.totalRows}</p>
-                </div>
-                <div style={{ padding: '0.75rem', backgroundColor: 'var(--bg-surface)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-color)' }}>
-                  <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>{t('successfulRows')}</span>
-                  <p style={{ fontSize: '1.25rem', fontWeight: 800, color: '#10b981' }}>{importResult.successful}</p>
-                </div>
-                <div style={{ padding: '0.75rem', backgroundColor: 'var(--bg-surface)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-color)' }}>
-                  <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>{t('skippedDuplicates')}</span>
-                  <p style={{ fontSize: '1.25rem', fontWeight: 800, color: 'var(--text-secondary)' }}>{importResult.skipped}</p>
-                </div>
-              </div>
-            </div>
-          )}
-
           {/* Action Button */}
           {!importResult && (
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}>
               <Button variant="secondary" onClick={handleReset} disabled={isProcessing}>
                 {t('cancel')}
               </Button>
-              <Button variant="primary" icon={<Play size={16} />} onClick={handleStartImport} isLoading={isProcessing}>
+              <Button
+                variant="primary"
+                icon={<Play size={16} />}
+                onClick={handleStartImport}
+                isLoading={isProcessing}
+                disabled={isProcessing}
+              >
                 {t('startImportBtn')}
               </Button>
             </div>
           )}
         </div>
       )}
+
+      {/* Import Result Summary (persists across navigation in session) */}
+      {importResult && (
+        <div
+          className="placeholder-card"
+          style={{
+            padding: '1.5rem',
+            backgroundColor:
+              importResult.failed > 0 || importResult.duplicates > 0
+                ? 'rgba(245, 158, 11, 0.04)'
+                : 'rgba(16, 185, 129, 0.05)',
+            border: `1px solid ${
+              importResult.failed > 0 || importResult.duplicates > 0
+                ? 'rgba(245, 158, 11, 0.3)'
+                : 'rgba(16, 185, 129, 0.3)'
+            }`,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '1rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', color: '#10b981' }}>
+              <CheckCircle2 size={22} />
+              <h4 style={{ fontSize: '1.1rem', fontWeight: 700 }}>{t('importComplete')}</h4>
+            </div>
+            {importResult.fileName && (
+              <span style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', fontWeight: 600 }}>
+                {importResult.fileName}
+              </span>
+            )}
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '1rem', marginTop: '0.5rem' }}>
+            <div style={{ padding: '0.75rem', backgroundColor: 'var(--bg-surface)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-color)' }}>
+              <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', display: 'block' }}>{t('totalRowsRead')}</span>
+              <p style={{ fontSize: '1.25rem', fontWeight: 800 }}>{importResult.totalRows}</p>
+            </div>
+            <div style={{ padding: '0.75rem', backgroundColor: 'var(--bg-surface)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-color)' }}>
+              <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', display: 'block' }}>{t('successfulRows')}</span>
+              <p style={{ fontSize: '1.25rem', fontWeight: 800, color: '#10b981' }}>{importResult.successful}</p>
+            </div>
+            <div style={{ padding: '0.75rem', backgroundColor: 'var(--bg-surface)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-color)' }}>
+              <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', display: 'block' }}>{t('skippedDuplicates')}</span>
+              <p style={{ fontSize: '1.25rem', fontWeight: 800, color: 'var(--text-secondary)' }}>{importResult.duplicates}</p>
+            </div>
+            {importResult.failed > 0 && (
+              <div style={{ padding: '0.75rem', backgroundColor: 'var(--bg-surface)', borderRadius: 'var(--radius-sm)', border: '1px solid rgba(239,68,68,0.3)' }}>
+                <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', display: 'block' }}>{t('failedRowsLabel')}</span>
+                <p style={{ fontSize: '1.25rem', fontWeight: 800, color: '#ef4444' }}>{importResult.failed}</p>
+              </div>
+            )}
+          </div>
+
+          {/* Validation Errors Sample */}
+          {importResult.errorsSample && importResult.errorsSample.length > 0 && (
+            <div style={{ marginTop: '1.25rem' }}>
+              <p style={{ fontSize: '0.875rem', fontWeight: 700, color: '#dc2626', marginBottom: '0.5rem' }}>
+                عينة من الأسطر التي فشل التحقق منها (أول {importResult.errorsSample.length} خطأ):
+              </p>
+              <div
+                style={{
+                  backgroundColor: 'rgba(239, 68, 68, 0.04)',
+                  border: '1px solid rgba(239,68,68,0.2)',
+                  borderRadius: 'var(--radius-sm)',
+                  padding: '0.75rem',
+                  fontFamily: 'monospace',
+                  fontSize: '0.8rem',
+                  direction: 'ltr',
+                  textAlign: 'left',
+                  maxHeight: '200px',
+                  overflowY: 'auto',
+                }}
+              >
+                {importResult.errorsSample.map((e, idx) => (
+                  <div key={idx} style={{ padding: '0.2rem 0', color: 'var(--text-secondary)' }}>
+                    <span style={{ color: '#ef4444' }}>السطر {e.row}:</span>{' '}
+                    {e.reason} — <span style={{ color: 'var(--text-muted)' }}>{e.raw}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Action after import completes */}
+          <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '1.25rem' }}>
+            <Button variant="outline" size="sm" icon={<RotateCcw size={15} />} onClick={handleReset}>
+              {t('importAnotherFile')}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* ── Persistent Import History (from PostgreSQL import_batches) ── */}
+      <div className="placeholder-card" style={{ padding: '1.5rem' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '0.75rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <Clock size={18} style={{ color: 'var(--primary)' }} />
+            <h3 style={{ fontSize: '1.05rem', fontWeight: 700, color: 'var(--text-primary)' }}>
+              {t('importHistoryTitle')}
+            </h3>
+          </div>
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={<RefreshCw size={14} />}
+            onClick={() => fetchImportHistory()}
+            disabled={isImportHistoryLoading}
+          >
+            {t('refreshBtn')}
+          </Button>
+        </div>
+
+        {isImportHistoryLoading && importHistory.length === 0 ? (
+          <p style={{ fontSize: '0.875rem', color: 'var(--text-muted)', padding: '1rem 0' }}>
+            {t('loadingData')}
+          </p>
+        ) : importHistory.length === 0 ? (
+          <p style={{ fontSize: '0.875rem', color: 'var(--text-muted)', padding: '1rem 0' }}>
+            {t('noImportHistory')}
+          </p>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+            {importHistory.map((batch) => {
+              const isFailed = batch.status === 'failed';
+              const isCompleted = batch.status === 'completed';
+              const statusColor = isFailed ? '#ef4444' : isCompleted ? '#10b981' : '#f59e0b';
+              return (
+                <div
+                  key={batch.batchId}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: '0.75rem',
+                    padding: '0.85rem 1rem',
+                    borderRadius: 'var(--radius-sm)',
+                    backgroundColor: 'var(--bg-main)',
+                    border: '1px solid var(--border-color)',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                    <FileText size={18} style={{ color: 'var(--primary)', flexShrink: 0 }} />
+                    <div>
+                      <span style={{ fontSize: '0.9rem', fontWeight: 700, color: 'var(--text-primary)', display: 'block' }}>
+                        {batch.fileName}
+                      </span>
+                      <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                        {batch.createdAt ? new Date(batch.createdAt).toLocaleString() : '—'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', flexWrap: 'wrap', fontSize: '0.8rem' }}>
+                    <span style={{ color: 'var(--text-secondary)' }}>
+                      {t('totalRowsRead')}: <strong>{batch.totalRows}</strong>
+                    </span>
+                    <span style={{ color: '#10b981' }}>
+                      {t('successfulRows')}: <strong>{batch.successful}</strong>
+                    </span>
+                    <span style={{ color: 'var(--text-muted)' }}>
+                      {t('skippedDuplicates')}: <strong>{batch.duplicates}</strong>
+                    </span>
+                    {batch.failed > 0 && (
+                      <span style={{ color: '#ef4444' }}>
+                        {t('failedRowsLabel')}: <strong>{batch.failed}</strong>
+                      </span>
+                    )}
+                    <span
+                      style={{
+                        padding: '0.15rem 0.55rem',
+                        borderRadius: '9999px',
+                        fontWeight: 600,
+                        fontSize: '0.75rem',
+                        color: statusColor,
+                        backgroundColor: 'var(--bg-surface)',
+                        border: `1px solid ${statusColor}`,
+                      }}
+                    >
+                      {batch.status}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
     </div>
   );
 };

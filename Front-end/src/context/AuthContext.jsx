@@ -1,77 +1,98 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { authService } from '../services/authService.js';
+import { setOnUnauthorized } from '../services/api.js';
 
 const AuthContext = createContext();
 
-// Default admin credentials
-const DEFAULT_AUTH = {
-  username: 'admin',
-  password: 'admin',
-};
-
 export const AuthProvider = ({ children }) => {
-  // Stored credentials (allows client to change them)
-  const [credentials, setCredentials] = useState(() => {
+  const [currentUser, setCurrentUser] = useState(null);
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [isCheckingAuth, setIsCheckingAuth] = useState(true);
+
+  // Restore authenticated session on initial load or refresh
+  const checkAuthStatus = useCallback(async () => {
     try {
-      const saved = localStorage.getItem('app-credentials');
-      return saved ? JSON.parse(saved) : DEFAULT_AUTH;
+      const user = await authService.getMe();
+      if (user) {
+        setCurrentUser(user);
+        setIsAuthenticated(true);
+      } else {
+        setCurrentUser(null);
+        setIsAuthenticated(false);
+      }
     } catch {
-      return DEFAULT_AUTH;
+      setCurrentUser(null);
+      setIsAuthenticated(false);
+    } finally {
+      setIsCheckingAuth(false);
     }
-  });
+  }, []);
 
-  // Login session state - uses sessionStorage so reopening browser/tab always starts at /login
-  const [isAuthenticated, setIsAuthenticated] = useState(() => {
-    // Clear any legacy persistent login from localStorage
-    localStorage.removeItem('app-auth-session');
-    return sessionStorage.getItem('app-auth-session') === 'true';
-  });
+  useEffect(() => {
+    // Clean up any legacy plaintext credentials in client storage
+    try {
+      localStorage.removeItem('app-credentials');
+      localStorage.removeItem('app-auth-session');
+      sessionStorage.removeItem('app-auth-session');
+    } catch {
+      // Ignore storage errors
+    }
 
-  // Current user info
-  const [currentUser, setCurrentUser] = useState(() => {
-    return {
-      username: credentials.username,
-      role: 'admin',
+    checkAuthStatus();
+
+    // Register callback for 401 session expiration
+    setOnUnauthorized(() => {
+      setIsAuthenticated(false);
+      setCurrentUser(null);
+    });
+
+    return () => {
+      setOnUnauthorized(null);
     };
-  });
+  }, [checkAuthStatus]);
 
   // Login handler
   const login = async (username, password) => {
-    // Simulate network delay for smooth UX
-    await new Promise((res) => setTimeout(res, 500));
-
-    const trimmedUser = username.trim();
-    const trimmedPass = password.trim();
-
-    if (trimmedUser === credentials.username && trimmedPass === credentials.password) {
-      setIsAuthenticated(true);
-      setCurrentUser({ username: trimmedUser, role: 'admin' });
-      sessionStorage.setItem('app-auth-session', 'true');
-      return { success: true };
-    } else {
+    try {
+      const data = await authService.login(username, password);
+      if (data?.user) {
+        setCurrentUser(data.user);
+        setIsAuthenticated(true);
+        return { success: true, user: data.user };
+      }
+      return { success: false, error: 'استجابة غير متوقعة من الخادم' };
+    } catch (err) {
       return {
         success: false,
-        error: 'اسم المستخدم أو كلمة المرور غير صحيحة!',
+        error: err.message || 'اسم المستخدم أو كلمة المرور غير صحيحة',
       };
     }
   };
 
   // Logout handler
-  const logout = () => {
-    setIsAuthenticated(false);
-    sessionStorage.removeItem('app-auth-session');
-    localStorage.removeItem('app-auth-session');
+  const logout = async () => {
+    try {
+      await authService.logout();
+    } finally {
+      setIsAuthenticated(false);
+      setCurrentUser(null);
+    }
   };
 
-  // Update credentials handler (allows client to change username/password)
-  const updateCredentials = (newUsername, newPassword) => {
-    const updated = {
-      username: newUsername.trim(),
-      password: newPassword.trim(),
-    };
-    setCredentials(updated);
-    setCurrentUser((prev) => ({ ...prev, username: updated.username }));
-    localStorage.setItem('app-credentials', JSON.stringify(updated));
-    return { success: true };
+  // Update credentials handler (replaces old localStorage method)
+  const updateCredentials = async (newUsername, newPassword) => {
+    try {
+      const updatedUser = await authService.changePassword(newUsername, newPassword);
+      if (updatedUser) {
+        setCurrentUser(updatedUser);
+      }
+      return { success: true };
+    } catch (err) {
+      return {
+        success: false,
+        error: err.message || 'فشل تحديث بيانات الحساب',
+      };
+    }
   };
 
   return (
@@ -79,10 +100,11 @@ export const AuthProvider = ({ children }) => {
       value={{
         isAuthenticated,
         currentUser,
-        credentials,
+        isCheckingAuth,
         login,
         logout,
         updateCredentials,
+        checkAuthStatus,
       }}
     >
       {children}

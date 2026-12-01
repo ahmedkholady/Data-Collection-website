@@ -1,10 +1,20 @@
 import 'dotenv/config';
 import { z } from 'zod';
 
+const DEV_JWT_SECRET = 'development-jwt-secret-key-32-chars-long!';
+const DEV_ADMIN_PASSWORD = 'Admin@123456';
+
 const envSchema = z.object({
   PORT: z.coerce.number().int().positive().default(5000),
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   JSON_LIMIT: z.string().default('10mb'),
+
+  // Authentication & Security Configuration
+  JWT_SECRET: z.string().min(16).default(DEV_JWT_SECRET),
+  JWT_EXPIRES_IN: z.string().default('24h'),
+  ADMIN_USERNAME: z.string().min(1).default('admin'),
+  ADMIN_PASSWORD: z.string().min(6).default(DEV_ADMIN_PASSWORD),
+  CORS_ORIGIN: z.string().default('http://localhost:5173'),
 
   // Database Connection URL
   DATABASE_URL: z.string().min(1).optional(),
@@ -24,8 +34,9 @@ const envSchema = z.object({
 
 /**
  * Validates process.env without exposing sensitive credentials in error logs.
+ * In production, fails fast if required secrets, database config, or CORS origin are missing or unsafe.
  */
-function validateEnv(rawEnv = process.env) {
+export function validateEnv(rawEnv = process.env) {
   const result = envSchema.safeParse(rawEnv);
 
   if (!result.success) {
@@ -35,7 +46,36 @@ function validateEnv(rawEnv = process.env) {
     throw new Error(`Environment validation failed: ${errorDetails}`);
   }
 
-  return result.data;
+  const data = result.data;
+
+  if (data.NODE_ENV === 'production') {
+    const prodErrors = [];
+
+    if (!rawEnv.JWT_SECRET || !String(rawEnv.JWT_SECRET).trim() || data.JWT_SECRET === DEV_JWT_SECRET) {
+      prodErrors.push('JWT_SECRET must be explicitly set to a strong non-default secret in production');
+    }
+
+    if (!rawEnv.ADMIN_PASSWORD || !String(rawEnv.ADMIN_PASSWORD).trim() || data.ADMIN_PASSWORD === DEV_ADMIN_PASSWORD) {
+      prodErrors.push('ADMIN_PASSWORD must be explicitly set to a non-default password in production');
+    }
+
+    const hasDatabaseUrl = Boolean(data.DATABASE_URL && data.DATABASE_URL.trim());
+    const hasPgParts = Boolean(data.PGHOST && data.PGDATABASE && data.PGUSER);
+    if (!hasDatabaseUrl && !hasPgParts) {
+      prodErrors.push('Database configuration is required in production (provide DATABASE_URL or PGHOST, PGDATABASE, and PGUSER)');
+    }
+
+    const corsOrigin = String(rawEnv.CORS_ORIGIN || '').trim();
+    if (!corsOrigin || /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(corsOrigin)) {
+      prodErrors.push('CORS_ORIGIN must be explicitly set to a non-localhost origin in production');
+    }
+
+    if (prodErrors.length > 0) {
+      throw new Error(`Production environment validation failed: ${prodErrors.join('; ')}`);
+    }
+  }
+
+  return data;
 }
 
 export const env = validateEnv();
@@ -80,5 +120,3 @@ export function getDbPoolConfig() {
     ...poolOptions,
   };
 }
-
-export { validateEnv };

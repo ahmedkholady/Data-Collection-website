@@ -14,10 +14,36 @@ import {
 
 /**
  * Route protection wrapper:
- * Blocks unauthenticated users and redirects them to /login
+ * Waits for initial session verification, then blocks unauthenticated users and redirects to /login
  */
 const ProtectedRoute = () => {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, isCheckingAuth } = useAuth();
+
+  if (isCheckingAuth) {
+    return (
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'center',
+          alignItems: 'center',
+          minHeight: '100vh',
+          backgroundColor: 'var(--bg-main)',
+        }}
+      >
+        <div
+          style={{
+            width: '36px',
+            height: '36px',
+            border: '3px solid var(--border-color)',
+            borderTopColor: 'var(--primary)',
+            borderRadius: '50%',
+            animation: 'spin 0.8s linear infinite',
+          }}
+        />
+      </div>
+    );
+  }
+
   return isAuthenticated ? <Outlet /> : <Navigate to="/login" replace />;
 };
 
@@ -26,22 +52,31 @@ const ProtectedRoute = () => {
  * If the user is already logged in, redirect them directly to /dashboard
  */
 const PublicOnlyRoute = ({ children }) => {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, isCheckingAuth } = useAuth();
+
+  if (isCheckingAuth) {
+    return null;
+  }
+
   return isAuthenticated ? <Navigate to="/dashboard" replace /> : children;
 };
 
 export const AppRoutes = () => {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, isCheckingAuth } = useAuth();
 
   return (
     <Routes>
       {/* Root path '/' redirects to /dashboard if logged in, otherwise /login */}
       <Route
         path="/"
-        element={<Navigate to={isAuthenticated ? '/dashboard' : '/login'} replace />}
+        element={
+          isCheckingAuth ? null : (
+            <Navigate to={isAuthenticated ? '/dashboard' : '/login'} replace />
+          )
+        }
       />
 
-      {/* Login Route (Public only - redirects inside to /dashboard only if already logged in) */}
+      {/* Login Route (Public only - redirects inside to /dashboard if already logged in) */}
       <Route
         path="/login"
         element={
@@ -66,7 +101,11 @@ export const AppRoutes = () => {
       {/* Fallback Route */}
       <Route
         path="*"
-        element={<Navigate to={isAuthenticated ? '/dashboard' : '/login'} replace />}
+        element={
+          isCheckingAuth ? null : (
+            <Navigate to={isAuthenticated ? '/dashboard' : '/login'} replace />
+          )
+        }
       />
     </Routes>
   );

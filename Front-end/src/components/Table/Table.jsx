@@ -28,6 +28,8 @@ export const Table = ({
   emptyText,
   defaultPageSize = 5,
   showPagination = true,
+  serverPagination = null,
+  onSortChange = null,
   className = '',
 }) => {
   const { dir, t } = useLanguage();
@@ -43,20 +45,25 @@ export const Table = ({
   // Sorting logic
   const handleSort = (key, sortable = true) => {
     if (!sortable) return;
+    let nextKey = key;
+    let nextOrder = 'asc';
     if (sortKey === key) {
-      if (sortOrder === 'asc') setSortOrder('desc');
-      else {
-        setSortKey(null);
-        setSortOrder('asc');
+      if (sortOrder === 'asc') {
+        nextOrder = 'desc';
+      } else {
+        nextKey = null;
+        nextOrder = 'asc';
       }
-    } else {
-      setSortKey(key);
-      setSortOrder('asc');
+    }
+    setSortKey(nextKey);
+    setSortOrder(nextOrder);
+    if (typeof onSortChange === 'function') {
+      onSortChange(nextKey, nextOrder);
     }
   };
 
   const sortedData = useMemo(() => {
-    if (!sortKey) return data;
+    if (!sortKey || typeof onSortChange === 'function') return data;
     return [...data].sort((a, b) => {
       const valA = a[sortKey] ?? '';
       const valB = b[sortKey] ?? '';
@@ -67,26 +74,45 @@ export const Table = ({
         ? String(valA).localeCompare(String(valB), 'ar')
         : String(valB).localeCompare(String(valA), 'ar');
     });
-  }, [data, sortKey, sortOrder]);
+  }, [data, sortKey, sortOrder, onSortChange]);
 
-  // Pagination calculation
-  const totalPages = Math.ceil(sortedData.length / pageSize) || 1;
+  // Pagination calculation (supports both server-side and client-side modes)
+  const isServerPaginated = Boolean(serverPagination);
+  const activePage = isServerPaginated ? serverPagination.page || 1 : currentPage;
+  const activePageSize = isServerPaginated ? serverPagination.limit || defaultPageSize : pageSize;
+  const totalRecordsCount = isServerPaginated
+    ? serverPagination.total ?? sortedData.length
+    : sortedData.length;
+  const totalPages = isServerPaginated
+    ? serverPagination.totalPages || Math.ceil(totalRecordsCount / activePageSize) || 1
+    : Math.ceil(totalRecordsCount / activePageSize) || 1;
+
   const paginatedData = useMemo(() => {
-    if (!showPagination) return sortedData;
-    const start = (currentPage - 1) * pageSize;
-    return sortedData.slice(start, start + pageSize);
-  }, [sortedData, currentPage, pageSize, showPagination]);
+    if (!showPagination || isServerPaginated) return sortedData;
+    const start = (activePage - 1) * activePageSize;
+    return sortedData.slice(start, start + activePageSize);
+  }, [sortedData, activePage, activePageSize, showPagination, isServerPaginated]);
 
   const handlePrevPage = () => {
-    setCurrentPage((prev) => Math.max(prev - 1, 1));
+    const prev = Math.max(activePage - 1, 1);
+    if (isServerPaginated) {
+      serverPagination.onPageChange?.(prev);
+    } else {
+      setCurrentPage(prev);
+    }
   };
 
   const handleNextPage = () => {
-    setCurrentPage((prev) => Math.min(prev + 1, totalPages));
+    const next = Math.min(activePage + 1, totalPages);
+    if (isServerPaginated) {
+      serverPagination.onPageChange?.(next);
+    } else {
+      setCurrentPage(next);
+    }
   };
 
-  // Adjust page if data length shrank
-  if (currentPage > totalPages && totalPages > 0) {
+  // Adjust client-side page if data length shrank
+  if (!isServerPaginated && currentPage > totalPages && totalPages > 0) {
     setCurrentPage(totalPages);
   }
 
@@ -158,7 +184,7 @@ export const Table = ({
                   {columns.map((col) => (
                     <td key={col.key} className="table-cell">
                       {col.render
-                        ? col.render(row[col.key], row, index, (currentPage - 1) * pageSize + index + 1)
+                        ? col.render(row[col.key], row, index, (activePage - 1) * activePageSize + index + 1)
                         : (row[col.key] ?? '—')}
                     </td>
                   ))}
@@ -170,13 +196,13 @@ export const Table = ({
       </div>
 
       {/* Pagination Footer */}
-      {showPagination && !isLoading && data.length > 0 && (
+      {showPagination && !isLoading && totalRecordsCount > 0 && (
         <div className="table-pagination">
           <div className="pagination-info">
             <span>
-              {t('showingRows')} {Math.min((currentPage - 1) * pageSize + 1, sortedData.length)} {t('to')}{' '}
-              {Math.min(currentPage * pageSize, sortedData.length)} {t('of')}{' '}
-              <strong>{sortedData.length}</strong> {t('recordsCount')}
+              {t('showingRows')} {Math.min((activePage - 1) * activePageSize + 1, totalRecordsCount).toLocaleString()} {t('to')}{' '}
+              {Math.min((activePage - 1) * activePageSize + paginatedData.length, totalRecordsCount).toLocaleString()} {t('of')}{' '}
+              <strong>{totalRecordsCount.toLocaleString()}</strong> {t('recordsCount')}
             </span>
           </div>
 
@@ -184,17 +210,22 @@ export const Table = ({
             <div className="page-size-selector">
               <span>{t('perPage')}</span>
               <select
-                value={pageSize}
+                value={activePageSize}
                 onChange={(e) => {
-                  setPageSize(Number(e.target.value));
-                  setCurrentPage(1);
+                  const newLimit = Number(e.target.value);
+                  if (isServerPaginated) {
+                    serverPagination.onLimitChange?.(newLimit);
+                  } else {
+                    setPageSize(newLimit);
+                    setCurrentPage(1);
+                  }
                 }}
                 className="page-size-select"
               >
-                <option value={5}>5</option>
                 <option value={10}>10</option>
                 <option value={20}>20</option>
                 <option value={50}>50</option>
+                <option value={100}>100</option>
               </select>
             </div>
 
@@ -203,21 +234,21 @@ export const Table = ({
                 type="button"
                 className="pagination-btn"
                 onClick={handlePrevPage}
-                disabled={currentPage === 1}
+                disabled={activePage <= 1}
                 title={t('prevPage')}
               >
                 <PrevIcon size={16} />
               </button>
 
               <span className="current-page-badge">
-                {currentPage} / {totalPages}
+                {activePage} / {totalPages}
               </span>
 
               <button
                 type="button"
                 className="pagination-btn"
                 onClick={handleNextPage}
-                disabled={currentPage === totalPages}
+                disabled={activePage >= totalPages}
                 title={t('nextPage')}
               >
                 <NextIcon size={16} />

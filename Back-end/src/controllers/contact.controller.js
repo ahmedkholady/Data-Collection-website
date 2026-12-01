@@ -95,9 +95,43 @@ export const deleteContact = asyncHandler(async (req, res) => {
   });
 });
 
+/**
+ * Stream all matching contacts as UTF-8 BOM CSV (unpaginated)
+ * Route: GET /api/contacts/export
+ */
+export const exportContacts = asyncHandler(async (req, res) => {
+  const { search, city_id, source_id, activity_type_id, sortBy, sortOrder, columns, lang } = req.query;
+
+  const dateStr = new Date().toISOString().slice(0, 10);
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="contacts_export_${dateStr}.csv"`);
+  res.setHeader('Cache-Control', 'no-store');
+
+  await contactService.streamContactsExport({
+    search,
+    city_id,
+    source_id,
+    activity_type_id,
+    sortBy,
+    sortOrder,
+    columns,
+    lang,
+    onChunk: (chunk) => {
+      if (!res.writableEnded) {
+        res.write(chunk);
+      }
+    },
+  });
+
+  if (!res.writableEnded) {
+    res.end();
+  }
+});
+
 export default {
   createContact,
   getContacts,
+  exportContacts,
   getContactById,
   updateContact,
   deleteContact,

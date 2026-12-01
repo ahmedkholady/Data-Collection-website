@@ -27,12 +27,27 @@ import './DashboardPage.css';
 export const DashboardPage = () => {
   const { t, dir } = useLanguage();
   const { currentUser } = useAuth();
-  const { records, customColumns, dataSources, isBackendHealthy } = useRecords();
+  const {
+    records,
+    pagination,
+    customColumns,
+    dataSources,
+    isBackendHealthy,
+    dbReadiness,
+    importHistory,
+  } = useRecords();
 
   const ArrowIcon = dir === 'rtl' ? ArrowLeft : ArrowRight;
+  const totalRecordsCount = pagination?.total ?? records.length;
 
-  // Recent 4 records
-  const recentRecords = records.slice(-4).reverse();
+  // Recent 4 records (sorted newest first as returned by API)
+  const recentRecords = records.slice(0, 4);
+
+  // Operational import metrics from PostgreSQL import_batches
+  const totalImports = importHistory.length;
+  const successfulImports = importHistory.filter((b) => b.status === 'completed' && b.failed === 0).length;
+  const attentionImports = importHistory.filter((b) => b.status === 'failed' || b.failed > 0).length;
+  const recentImports = importHistory.slice(0, 3);
 
   return (
     <div className="page-container dashboard-container">
@@ -93,10 +108,10 @@ export const DashboardPage = () => {
             </div>
           </div>
           <p style={{ fontSize: '1.75rem', fontWeight: 800, color: 'var(--text-primary)' }}>
-            {records.length}
+            {totalRecordsCount}
           </p>
           <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-            {records.length === 0 ? t('noRecordsYet') : `${records.length} ${t('recordsCount')}`}
+            {totalRecordsCount === 0 ? t('noRecordsYet') : `${totalRecordsCount} ${t('recordsCount')}`}
           </span>
         </div>
 
@@ -294,53 +309,99 @@ export const DashboardPage = () => {
           )}
         </div>
 
-        {/* Technical Architecture & Integration Status */}
+        {/* Operational Import Overview & Verified Connectivity */}
         <div className="placeholder-card" style={{ padding: '1.5rem' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '1.25rem' }}>
-            <Layers size={18} style={{ color: 'var(--primary)' }} />
-            <h3 style={{ fontSize: '1.1rem', fontWeight: 700, color: 'var(--text-primary)' }}>
-              {t('systemLayersTitle')}
-            </h3>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+              <Upload size={18} style={{ color: 'var(--primary)' }} />
+              <h3 style={{ fontSize: '1.1rem', fontWeight: 700, color: 'var(--text-primary)' }}>
+                {t('importOverviewTitle')}
+              </h3>
+            </div>
+            <Link to="/import" style={{ fontSize: '0.85rem', color: 'var(--primary)', fontWeight: 600 }}>
+              {t('import')}
+            </Link>
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-            {/* Layer 1: Frontend */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.75rem 1rem', borderRadius: 'var(--radius-sm)', backgroundColor: 'var(--bg-main)', border: '1px solid var(--border-color)' }}>
-              <div>
-                <span style={{ fontSize: '0.88rem', fontWeight: 700, display: 'block' }}>{t('layerFrontend')}</span>
-                <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>SPA + Vite + React 18</span>
-              </div>
-              <span style={{ fontSize: '0.78rem', fontWeight: 600, color: '#10b981', display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
-                <CheckCircle2 size={14} /> {t('layerStatusReady')}
-              </span>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.75rem', marginBottom: '1rem' }}>
+            <div style={{ padding: '0.75rem', borderRadius: 'var(--radius-sm)', backgroundColor: 'var(--bg-main)', border: '1px solid var(--border-color)' }}>
+              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', display: 'block' }}>{t('totalImportsLabel')}</span>
+              <p style={{ fontSize: '1.25rem', fontWeight: 800, color: 'var(--text-primary)' }}>{totalImports}</p>
             </div>
-
-            {/* Layer 2: Express Backend */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.75rem 1rem', borderRadius: 'var(--radius-sm)', backgroundColor: 'var(--bg-main)', border: '1px solid var(--border-color)' }}>
-              <div>
-                <span style={{ fontSize: '0.88rem', fontWeight: 700, display: 'block' }}>{t('layerBackend')}</span>
-                <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>REST API /api/health</span>
-              </div>
-              <span style={{ fontSize: '0.78rem', fontWeight: 600, color: isBackendHealthy ? '#10b981' : '#f59e0b', display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
-                {isBackendHealthy ? <CheckCircle2 size={14} /> : <AlertCircle size={14} />}
-                {isBackendHealthy ? t('backendConnected') : t('backendDisconnected')}
-              </span>
+            <div style={{ padding: '0.75rem', borderRadius: 'var(--radius-sm)', backgroundColor: 'var(--bg-main)', border: '1px solid var(--border-color)' }}>
+              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', display: 'block' }}>{t('successfulImportsLabel')}</span>
+              <p style={{ fontSize: '1.25rem', fontWeight: 800, color: '#10b981' }}>{successfulImports}</p>
             </div>
-
-            {/* Layer 3: PostgreSQL Database */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.75rem 1rem', borderRadius: 'var(--radius-sm)', backgroundColor: 'var(--bg-main)', border: '1px solid var(--border-color)' }}>
-              <div>
-                <span style={{ fontSize: '0.88rem', fontWeight: 700, display: 'block' }}>{t('layerDatabase')}</span>
-                <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Database/ (Ziad's Task)</span>
-              </div>
-              <span style={{ fontSize: '0.78rem', fontWeight: 600, color: '#f59e0b', display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
-                <Clock size={14} /> {t('layerStatusPending')}
-              </span>
+            <div style={{ padding: '0.75rem', borderRadius: 'var(--radius-sm)', backgroundColor: 'var(--bg-main)', border: '1px solid var(--border-color)' }}>
+              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', display: 'block' }}>{t('attentionImportsLabel')}</span>
+              <p style={{ fontSize: '1.25rem', fontWeight: 800, color: attentionImports > 0 ? '#f59e0b' : 'var(--text-secondary)' }}>{attentionImports}</p>
             </div>
+          </div>
 
-            <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', lineHeight: 1.5, marginTop: '0.25rem' }}>
-              {t('backendNoticeLocal')}
-            </p>
+          {recentImports.length === 0 ? (
+            <div style={{ padding: '1.25rem 1rem', textAlign: 'center', color: 'var(--text-muted)', borderRadius: 'var(--radius-sm)', backgroundColor: 'var(--bg-main)', border: '1px solid var(--border-color)' }}>
+              <p style={{ fontSize: '0.85rem' }}>{t('noImportHistory')}</p>
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', marginBottom: '1rem' }}>
+              {recentImports.map((batch) => {
+                const isFailed = batch.status === 'failed';
+                const hasErrors = batch.failed > 0;
+                const badgeColor = isFailed ? '#ef4444' : hasErrors ? '#f59e0b' : '#10b981';
+                return (
+                  <div
+                    key={batch.batchId}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '0.75rem',
+                      padding: '0.65rem 0.9rem',
+                      borderRadius: 'var(--radius-sm)',
+                      backgroundColor: 'var(--bg-main)',
+                      border: '1px solid var(--border-color)',
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <span style={{ fontSize: '0.85rem', fontWeight: 700, color: 'var(--text-primary)', display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {batch.fileName}
+                      </span>
+                      <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                        {t('successfulRows')}: {batch.successful} • {t('skippedDuplicates')}: {batch.duplicates}
+                        {batch.failed > 0 ? ` • ${t('failedRowsLabel')}: ${batch.failed}` : ''}
+                      </span>
+                    </div>
+                    <span
+                      style={{
+                        fontSize: '0.72rem',
+                        fontWeight: 600,
+                        color: badgeColor,
+                        padding: '0.15rem 0.5rem',
+                        borderRadius: '9999px',
+                        border: `1px solid ${badgeColor}`,
+                        backgroundColor: 'var(--bg-surface)',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {batch.status}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Verified PostgreSQL & API Status */}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.65rem 0.9rem', borderRadius: 'var(--radius-sm)', backgroundColor: 'var(--bg-main)', border: '1px solid var(--border-color)' }}>
+            <span style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-secondary)' }}>
+              {t('dbConnectionLabel')}
+            </span>
+            <span style={{ fontSize: '0.78rem', fontWeight: 600, color: dbReadiness.dbOk ? '#10b981' : '#f59e0b', display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
+              {dbReadiness.dbOk ? <CheckCircle2 size={14} /> : <AlertCircle size={14} />}
+              {dbReadiness.dbOk
+                ? `${t('dbConnected')}${dbReadiness.latencyMs !== null ? ` (${dbReadiness.latencyMs}ms)` : ''}`
+                : t('dbDisconnected')}
+            </span>
           </div>
         </div>
       </div>
